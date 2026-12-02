@@ -2,7 +2,7 @@ import subprocess
 import sys
 
 # Installe la bibliothèque SymPy
-subprocess.check_call([sys.executable, "-m", "pip", "install", "sympy"])
+#subprocess.check_call([sys.executable, "-m", "pip", "install", "sympy"])
 
 # Vous pouvez maintenant l'importer
 import sympy as sp
