@@ -22,44 +22,31 @@ DQ_MAX = np.array([7.59218225, 6.71951762, 8.72664626, 17.36602605, 18.58775653,
 # ---------------------------------------------------------------------------
 # III. MGD
 # ---------------------------------------------------------------------------
+# Paramètres de DHM (Khalil-Kleinfinger) : alpha_j, d_j, r_j  et  theta_j = q_j + DECALAGES_j
+DHM = np.array([
+    [0.0,        0.0,  0.375],
+    [np.pi / 2,  0.0,  0.0],
+    [0.0,        0.4, -0.020],
+    [-np.pi / 2, 0.0,  0.450],
+    [np.pi / 2,  0.0,  0.0],
+    [-np.pi / 2, 0.0,  0.070],
+])
+DECALAGES = np.array([0.0, np.pi / 2, -np.pi / 2, 0.0, 0.0, 0.0])
+
+
+def matrice_dhm(alpha, d, theta, r):
+    """T_{j-1,j} = Rot(x, alpha) Trans(x, d) Rot(z, theta) Trans(z, r)."""
+    ca, sa, ct, st = np.cos(alpha), np.sin(alpha), np.cos(theta), np.sin(theta)
+    return np.array([[ct, -st, 0, d],
+                     [ca * st, ca * ct, -sa, -r * sa],
+                     [sa * st, sa * ct, ca, r * ca],
+                     [0, 0, 0, 1]])
+
+
 def matrices_passage(q):
     """Les six matrices T_{i-1,i} (4x4) pour q en convention q_modele."""
-    q = np.asarray(q, dtype=float)
-    c, s = np.cos(q), np.sin(q)
-
-    # T01 : Transl Z (0.375) + Rot Z (q1)
-    T01 = np.array([[c[0], -s[0], 0, 0],
-                    [s[0], c[0], 0, 0],
-                    [0, 0, 1, 0.375],
-                    [0, 0, 0, 1]])
-    # T12 : Rot X (90°) + Rot Z (q2)
-    T12 = np.array([[c[1], -s[1], 0, 0],
-                    [0, 0, -1, 0],
-                    [s[1], c[1], 0, 0],
-                    [0, 0, 0, 1]])
-    # T23 : décalage de 0.020 le long de l'AXE de l'articulation (Z du repère 2,
-    #       orienté vers -y0 quand q2=0, d'où -0.020) + Transl Y (0.400) + Rot Z (q3)
-    #       (dans votre version la translation de 0.02 était selon X : c'était faux)
-    T23 = np.array([[c[2], -s[2], 0, 0],
-                    [s[2], c[2], 0, 0.400],
-                    [0, 0, 1, -0.020],
-                    [0, 0, 0, 1]])
-    # T34 : Transl Y (0.450) + Rot X (-90°) + Rot Z (q4)
-    T34 = np.array([[c[3], -s[3], 0, 0],
-                    [0, 0, 1, 0.450],
-                    [-s[3], -c[3], 0, 0],
-                    [0, 0, 0, 1]])
-    # T45 : Rot X (90°) + Rot Z (q5)
-    T45 = np.array([[c[4], -s[4], 0, 0],
-                    [0, 0, -1, 0],
-                    [s[4], c[4], 0, 0],
-                    [0, 0, 0, 1]])
-    # T56 : Transl Y (0.070) + Rot X (-90°) + Rot Z (q6)
-    T56 = np.array([[c[5], -s[5], 0, 0],
-                    [0, 0, 1, 0.070],
-                    [-s[5], -c[5], 0, 0],
-                    [0, 0, 0, 1]])
-    return [T01, T12, T23, T34, T45, T56]
+    theta = np.asarray(q, dtype=float) + DECALAGES
+    return [matrice_dhm(a, d, th, r) for (a, d, r), th in zip(DHM, theta)]
 
 
 def reperes(q):
@@ -75,6 +62,16 @@ def reperes(q):
 def mgd(q):
     """MGD : matrice 4x4 de l'outil (q en convention q_modele)."""
     return reperes(q)[-1]
+
+
+def situation(q):
+    """X = (x, y, z, rx, ry, rz) avec R = Rz(rz) Ry(ry) Rx(rx) (roulis, tangage, lacet)."""
+    T = mgd(q)
+    R = T[:3, :3]
+    rx = np.arctan2(R[2, 1], R[2, 2])
+    ry = np.arctan2(-R[2, 0], np.hypot(R[0, 0], R[1, 0]))
+    rz = np.arctan2(R[1, 0], R[0, 0])
+    return np.concatenate([T[:3, 3], [rx, ry, rz]])
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +176,15 @@ def orientation_outil(q_robot, rotation_y_deg=0.0):
     c, s = np.cos(a), np.sin(a)
     Ry = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
     return Ry @ mgd(q_robot_vers_modele(q_robot))[:3, :3]
+
+
+def orientation_outil_plan(A, B):
+    """Orientation constante du cahier des charges : Xe horizontal dans le plan
+    vertical de la trajectoire, outil (Ze) dirigé vers le bas."""
+    u = np.array([B[0] - A[0], B[1] - A[1], 0.0])
+    u = u / np.linalg.norm(u) if np.linalg.norm(u) > 1e-9 else np.array([1.0, 0.0, 0.0])
+    xe, ze = -u, np.array([0.0, 0.0, -1.0])
+    return np.column_stack([xe, np.cross(ze, xe), ze])
 
 
 # ---------------------------------------------------------------------------
@@ -289,23 +295,57 @@ def simuler_trajectoire(robot_id, joints, q, dq, Te, end_eff_index=5, temps_reel
     q, dq : tableaux N x 6 (convention simulateur) renvoyés par
             generer_trajectoire_articulaire.
     Te    : période d'échantillonnage (doit être un multiple du pas du simulateur dt).
-    Le robot est d'abord replacé en q[0]. Retourne la position réellement atteinte
-    par l'OT (N x 3) pour comparer avec X(t).
+    Le robot est d'abord replacé en q[0]. Retourne la position et la vitesse
+    réellement atteintes par l'OT (N x 3 chacune) pour comparer avec X(t), Xd(t).
     """
     import time
     import pybullet as p
     dt = p.getPhysicsEngineParameters()['fixedTimeStep']
     pas = max(1, int(round(Te / dt)))
     p.setRealTimeSimulation(0)               # on pilote nous-mêmes les pas
-    for j, qj in zip(joints, q[0]):
-        p.resetJointState(robot_id, j, qj, 0.0)
-    reel = np.zeros((len(q), 3))
+    for j, qj, dqj in zip(joints, q[0], dq[0]):
+        p.resetJointState(robot_id, j, qj, dqj)
+    X_reel = np.zeros((len(q), 3))
+    Xd_reel = np.zeros((len(q), 3))
     for k in range(len(q)):
         p.setJointMotorControlArray(robot_id, joints, p.POSITION_CONTROL,
                                     targetPositions=q[k], targetVelocities=dq[k])
         for _ in range(pas):
             p.stepSimulation()
-        reel[k] = p.getLinkState(robot_id, end_eff_index)[4]   # origine du repère du lien
+        X_reel[k] = p.getLinkState(robot_id, end_eff_index, computeForwardKinematics=True)[4]
+        etats = p.getJointStates(robot_id, joints)
+        q_r = np.array([e[0] for e in etats])
+        dq_r = np.array([e[1] for e in etats])
+        Xd_reel[k] = jacobienne_position(q_robot_vers_modele(q_r)) @ q_robot_vers_modele(dq_r)
         if temps_reel:
             time.sleep(Te)
-    return reel
+    return X_reel, Xd_reel
+
+
+def dessiner_trajectoire(X, couleur=(0, 0, 1), pas=5):
+    """Trace la consigne X(t) dans la fenêtre PyBullet."""
+    import pybullet as p
+    idx = list(range(0, len(X), pas)) + [len(X) - 1]
+    for a, b in zip(idx[:-1], idx[1:]):
+        p.addUserDebugLine(X[a], X[b], couleur, lineWidth=2)
+
+
+def tracer_erreurs(temps, X, Xd, X_reel, Xd_reel):
+    """Erreurs consigne - robot simulé sur X(t) (mm) et Xd(t) (mm/s), axe par axe."""
+    import matplotlib.pyplot as plt
+    eX = (X - X_reel) * 1e3
+    eV = (Xd - Xd_reel) * 1e3
+    fig, axes = plt.subplots(3, 2, figsize=(12, 8), sharex=True)
+    for i, nom in enumerate("xyz"):
+        axes[i, 0].plot(temps, eX[:, i])
+        axes[i, 0].set_ylabel(f"e_{nom} (mm)")
+        axes[i, 1].plot(temps, eV[:, i], color="tab:orange")
+        axes[i, 1].set_ylabel(f"e_{nom}' (mm/s)")
+    axes[0, 0].set_title(f"Erreur sur X(t) - max ‖e‖ = {np.linalg.norm(eX, axis=1).max():.2f} mm")
+    axes[0, 1].set_title(f"Erreur sur Ẋ(t) - max ‖e‖ = {np.linalg.norm(eV, axis=1).max():.2f} mm/s")
+    for ax in axes.flat:
+        ax.grid(True)
+    for ax in axes[-1]:
+        ax.set_xlabel("temps (s)")
+    fig.tight_layout()
+    return fig

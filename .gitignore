@@ -1,1 +1,24 @@
 token.txt
+
+# Archives / livrables
+*.zip
+
+# Python
+__pycache__/
+*.pyc
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Fichiers temporaires d'éditeur / système
+*~
+*.swp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Environnements
+.venv/
+venv/
+env/
